@@ -62,6 +62,48 @@ let one_request_response () =
 
 let one_request_response () = Lwt_main.run (one_request_response ())
 
+let expect_failure fn =
+  try
+    fn ();
+    assert_failure "expected Failure on impossible producer index"
+  with Failure _ -> ()
+
+let back_rejects_bogus_req_prod () =
+  let buf = Cstruct.of_bigarray (alloc_page ()) in
+  let sring = Ring.Rpc.of_buf ~buf ~idx_size:12 ~name:"netif-tx" in
+  let back = Ring.Rpc.Back.init ~sring in
+  Ring.unsafe_save_uint32 buf 0 5;
+  let consumed = ref 0 in
+  Ring.Rpc.Back.ack_requests back (fun _ -> incr consumed);
+  assert_equal ~printer:string_of_int 5 !consumed;
+  Ring.unsafe_save_uint32 buf 0 2;
+  expect_failure (fun () -> Ring.Rpc.Back.ack_requests back ignore);
+  let buf2 = Cstruct.of_bigarray (alloc_page ()) in
+  let sring2 = Ring.Rpc.of_buf ~buf:buf2 ~idx_size:12 ~name:"netif-tx" in
+  let back2 = Ring.Rpc.Back.init ~sring:sring2 in
+  Ring.unsafe_save_uint32 buf2 0 0xffff_fff0;
+  expect_failure (fun () -> Ring.Rpc.Back.ack_requests back2 ignore)
+
+let front_rejects_bogus_rsp_prod () =
+  let buf = Cstruct.of_bigarray (alloc_page ()) in
+  let sring = Ring.Rpc.of_buf ~buf ~idx_size:12 ~name:"netif-rx" in
+  let front = Ring.Rpc.Front.init ~sring in
+  for _ = 1 to 5 do ignore (Ring.Rpc.Front.next_req_id front) done;
+  Ring.Rpc.Front.push_requests front;
+  Ring.unsafe_save_uint32 buf 8 5;
+  let consumed = ref 0 in
+  Ring.Rpc.Front.ack_responses front (fun _ -> incr consumed);
+  assert_equal ~printer:string_of_int 5 !consumed;
+  assert_equal ~printer:string_of_int (Ring.Rpc.Front.nr_ents front)
+    (Ring.Rpc.Front.get_free_requests front);
+  Ring.unsafe_save_uint32 buf 8 2;
+  expect_failure (fun () -> Ring.Rpc.Front.ack_responses front ignore);
+  let buf2 = Cstruct.of_bigarray (alloc_page ()) in
+  let sring2 = Ring.Rpc.of_buf ~buf:buf2 ~idx_size:12 ~name:"netif-rx" in
+  let front2 = Ring.Rpc.Front.init ~sring:sring2 in
+  Ring.unsafe_save_uint32 buf2 8 0xffff_fff0;
+  expect_failure (fun () -> Ring.Rpc.Front.ack_responses front2 ignore)
+
 let _ =
   let verbose = ref false in
   Arg.parse [
@@ -71,6 +113,8 @@ let _ =
 
   let suite = "ring" >:::
               [
-                "one_request_response" >:: one_request_response
+                "one_request_response" >:: one_request_response;
+                "back_rejects_bogus_req_prod" >:: back_rejects_bogus_req_prod;
+                "front_rejects_bogus_rsp_prod" >:: front_rejects_bogus_rsp_prod;
               ] in
   run_test_tt ~verbose:!verbose suite
