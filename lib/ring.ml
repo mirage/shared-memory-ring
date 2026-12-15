@@ -33,28 +33,14 @@ external unsafe_save_uint32: Cstruct.t -> int -> int -> unit = "caml_cstruct_uns
 
 (* taken from https://github.com/robur-coop/utcp/blob/main/src/sequence.ml ; TODO: licence check AGPL there and ISC here*)
 
-let[@inline always] add a b = (a + b) land 0xFFFFFFFF
+let[@inline always] add a b = (a + b) land 0xFFFF_FFFF
 let[@inline always] incr a = add a 1
 
 let[@inline always] sub a b =
   let d = a - b in
   if d < 0 then d + 0x1_0000_0000 else d
 
-let max_add = 1 lsl 31
-
-let equal a b = a == b
-
-let[@inline always] less a b =
-  not (equal a b) &&
-  (a < b && sub b a < max_add) ||
-  (a > b && sub a b > max_add)
-
-let[@inline always] greater a b =
-  not (equal a b) &&
-  (a < b && sub b a > max_add) ||
-  (a > b && sub a b < max_add)
-
-
+(* end of copy from utcp *)
 
 module Rpc = struct
 
@@ -174,7 +160,7 @@ module Rpc = struct
       get_free_requests t = 0
 
     let has_unconsumed_responses t =
-      greater (sub (sring_rsp_prod t.sring) t.rsp_cons) 0
+      (sub (sring_rsp_prod t.sring) t.rsp_cons) > 0
 
     let push_requests t =
       sring_push_requests t.sring t.req_prod_pvt
@@ -183,7 +169,7 @@ module Rpc = struct
       let old_idx = sring_req_prod t.sring in
       let new_idx = t.req_prod_pvt in
       push_requests t;
-      less (sub new_idx (sring_req_event t.sring)) (sub new_idx old_idx)
+      (sub new_idx (sring_req_event t.sring)) < (sub new_idx old_idx)
 
     let check_for_responses t =
       if has_unconsumed_responses t then
@@ -201,20 +187,20 @@ module Rpc = struct
     let rec ack_responses t fn =
       let rsp_prod = sring_rsp_prod t.sring in
       let pending = sub rsp_prod t.rsp_cons in
-      (* ensure we are not far behind (a malicious guest can write rsp_prod) *)
-      if less pending (nr_ents t) then (
+      let sent = sub t.req_prod_pvt t.rsp_cons in
+      (* ensure we are not far behind: a malicious guest can write rsp_prod, we have req_prod_pvt requests outstanding, check the first is not far behind the second *)
+      if pending <= sent then begin
         while t.rsp_cons != rsp_prod do
           let slot_id = t.rsp_cons in
           let slot = slot t slot_id in
           fn slot;
           t.rsp_cons <- incr t.rsp_cons;
-        done)
-        (* and directly align to that number otherwise *)
-        else (t.rsp_cons <- rsp_prod);
-      if check_for_responses t then ack_responses t fn
+        done;
+        if check_for_responses t then ack_responses t fn
+      end
 
     let to_string t =
-      let nr_unconsumed_responses = (sring_rsp_prod t.sring) - t.rsp_cons in
+      let nr_unconsumed_responses = sub (sring_rsp_prod t.sring) t.rsp_cons in
       let nr_free_requests = get_free_requests t in
       Printf.sprintf "Front { req_prod = %d; rsp_prod = %d; req_event = %d; rsp_event = %d; rsp_cons = %d; req_prod_pvt = %d; %s; %s }"
         (sring_req_prod t.sring)
@@ -251,7 +237,7 @@ module Rpc = struct
     let has_unconsumed_requests t =
       let req = sub (sring_req_prod t.sring) t.req_cons in
       let rsp = sub t.sring.nr_ents (sub t.req_cons t.rsp_prod_pvt) in
-      if less req rsp then (greater req 0) else (greater rsp 0)
+      if req < rsp then (req > 0) else (rsp > 0)
 
     let push_responses t =
       sring_push_responses t.sring t.rsp_prod_pvt
@@ -260,7 +246,7 @@ module Rpc = struct
       let old_idx = sring_rsp_prod t.sring in
       let new_idx = t.rsp_prod_pvt in
       push_responses t;
-      less (sub new_idx (sring_rsp_event t.sring)) (sub new_idx old_idx)
+      (sub new_idx (sring_rsp_event t.sring)) < (sub new_idx old_idx)
 
     let check_for_requests t =
       if has_unconsumed_requests t then
@@ -301,17 +287,17 @@ module Rpc = struct
     let rec ack_requests t fn =
       let req_prod = sring_req_prod t.sring in
       let pending = sub req_prod t.req_cons in
-      (* ensure we are not far behind (a malicious guest can write rsp_prod) *)
-      if less pending (nr_ents t) then (
+      let room = sub (nr_ents t) (sub t.req_cons t.rsp_prod_pvt) in
+      (* ensure we are not far behind: a malicious guest can write rsp_prod, we have req_prod_pvt responses outstanding, check the first is not far behind the second *)
+      if pending <= room then begin
         while t.req_cons != req_prod do
           let slot_id = t.req_cons in
           let slot = slot t slot_id in
           t.req_cons <- incr t.req_cons;
           fn slot;
-        done)
-        (* and directly align to that number otherwise *)
-        else (t.req_cons <- req_prod);
-      if check_for_requests t then ack_requests t fn
+        done;
+        if check_for_requests t then ack_requests t fn
+      end
   end
 end
 
