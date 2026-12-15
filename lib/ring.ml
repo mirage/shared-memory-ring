@@ -200,12 +200,17 @@ module Rpc = struct
 
     let rec ack_responses t fn =
       let rsp_prod = sring_rsp_prod t.sring in
-      while t.rsp_cons != rsp_prod do
-        let slot_id = t.rsp_cons in
-        let slot = slot t slot_id in
-        fn slot;
-        t.rsp_cons <- incr t.rsp_cons;
-      done;
+      let pending = sub rsp_prod t.rsp_cons in
+      (* ensure we are not far behind (a malicious guest can write rsp_prod) *)
+      if less pending (nr_ents t) then (
+        while t.rsp_cons != rsp_prod do
+          let slot_id = t.rsp_cons in
+          let slot = slot t slot_id in
+          fn slot;
+          t.rsp_cons <- incr t.rsp_cons;
+        done)
+        (* and directly align to that number otherwise *)
+        else (t.rsp_cons <- rsp_prod);
       if check_for_responses t then ack_responses t fn
 
     let to_string t =
@@ -295,12 +300,17 @@ module Rpc = struct
 
     let rec ack_requests t fn =
       let req_prod = sring_req_prod t.sring in
-      while t.req_cons != req_prod do
-        let slot_id = t.req_cons in
-        let slot = slot t slot_id in
-        t.req_cons <- incr t.req_cons;
-        fn slot;
-      done;
+      let pending = sub req_prod t.req_cons in
+      (* ensure we are not far behind (a malicious guest can write rsp_prod) *)
+      if less pending (nr_ents t) then (
+        while t.req_cons != req_prod do
+          let slot_id = t.req_cons in
+          let slot = slot t slot_id in
+          t.req_cons <- incr t.req_cons;
+          fn slot;
+        done)
+        (* and directly align to that number otherwise *)
+        else (t.req_cons <- req_prod);
       if check_for_requests t then ack_requests t fn
   end
 end
