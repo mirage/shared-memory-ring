@@ -288,7 +288,7 @@ module Rpc = struct
       let req_prod = sring_req_prod t.sring in
       let pending = sub req_prod t.req_cons in
       let room = sub (nr_ents t) (sub t.req_cons t.rsp_prod_pvt) in
-      (* ensure we are not far behind: a malicious guest can write rsp_prod, we have req_prod_pvt responses outstanding, check the first is not far behind the second *)
+      (* ensure we are not far behind: a malicious guest can write req_prod, we have rsp_prod_pvt responses outstanding, check the first is not far behind the second *)
       if pending <= room then begin
         while t.req_cons != req_prod do
           let slot_id = t.req_cons in
