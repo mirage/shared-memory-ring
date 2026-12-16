@@ -1,4 +1,5 @@
 (*
+ * Copyright (c) 2019-2026 Hannes Mehnert <hannes@mehnert.org>
  * Copyright (c) 2010-2011 Anil Madhavapeddy <anil@recoil.org>
  * Copyright (c) 2012 Citrix Systems, Inc
  *
@@ -17,7 +18,7 @@
 
 type buf = Cstruct.t
 
-let sub t off len = Cstruct.sub t off len
+let csub t off len = Cstruct.sub t off len
 
 let length t = Cstruct.length t
 
@@ -30,6 +31,16 @@ external unsafe_load_uint32: Cstruct.t -> int -> int = "caml_cstruct_unsafe_load
 (* [save_uint32 c byte_offset newval] writes a 32-bit word at
    [byte_offset] using a single store instruction. *)
 external unsafe_save_uint32: Cstruct.t -> int -> int -> unit = "caml_cstruct_unsafe_save_uint32"
+
+(* Taken from https://github.com/robur-coop/utcp/blob/v0.0.9/src/sequence.ml, the licence was ISC at that time.
+   The idea is that Xen uses uint32 fields to represent counters and we always want to add, increment and subtract
+   within that unsigned int range. So we define those operators here. For comparison we compute only differences
+   given by sub between actual ring indexes, so we can keep the usual operators. *)
+let[@inline always] add a b = (a + b) land 0xFFFF_FFFF
+let[@inline always] incr a = add a 1
+let[@inline always] sub a b =
+  let d = a - b in
+  if d < 0 then d + 0x1_0000_0000 else d
 
 module Rpc = struct
 
@@ -70,7 +81,7 @@ module Rpc = struct
     buf: Cstruct.t;         (* Overall I/O buffer *)
     header_size: int; (* Header of shared ring variables, in bits *)
     idx_size: int;    (* Size in bits of an index slot *)
-    nr_ents: int;     (* Number of index entries *)
+    nr_ents: int;     (* Number of index entries as uint32 *)
     name: string;     (* For pretty printing only *)
   }
 
@@ -124,7 +135,7 @@ module Rpc = struct
     (* TODO should precalculate these and store in the sring? this is fast-path *)
     let idx = idx land (sring.nr_ents - 1) in
     let off = sring.header_size + (idx * sring.idx_size) in
-    sub sring.buf off sring.idx_size
+    csub sring.buf off sring.idx_size
 
   module Front = struct
 
@@ -143,13 +154,13 @@ module Rpc = struct
     let nr_ents t = t.sring.nr_ents
 
     let get_free_requests t =
-      t.sring.nr_ents - (t.req_prod_pvt - t.rsp_cons)
+      sub t.sring.nr_ents (sub t.req_prod_pvt t.rsp_cons)
 
     let _is_ring_full t =
       get_free_requests t = 0
 
     let has_unconsumed_responses t =
-      ((sring_rsp_prod t.sring) - t.rsp_cons) > 0
+      (sub (sring_rsp_prod t.sring) t.rsp_cons) > 0
 
     let push_requests t =
       sring_push_requests t.sring t.req_prod_pvt
@@ -158,33 +169,41 @@ module Rpc = struct
       let old_idx = sring_req_prod t.sring in
       let new_idx = t.req_prod_pvt in
       push_requests t;
-      (new_idx - (sring_req_event t.sring)) < (new_idx - old_idx)
+      (sub new_idx (sring_req_event t.sring)) < (sub new_idx old_idx)
 
     let check_for_responses t =
       if has_unconsumed_responses t then
         true
       else begin
-        sring_set_rsp_event t.sring (t.rsp_cons + 1);
+        sring_set_rsp_event t.sring (incr t.rsp_cons);
         has_unconsumed_responses t
       end
 
     let next_req_id t =
       let s = t.req_prod_pvt in
-      t.req_prod_pvt <- t.req_prod_pvt + 1;
+      t.req_prod_pvt <- incr t.req_prod_pvt ;
       s
 
+    (* the backend controls rsp_prod and may only answer requests we sent, so we must ensure:
+       pending = rsp_prod - rsp_cons <= sent = req_prod_pvt - rsp_cons
+       otherwise nothing is consumed, the other (malicious) end stalls its own ring *)
     let rec ack_responses t fn =
       let rsp_prod = sring_rsp_prod t.sring in
-      while t.rsp_cons != rsp_prod do
-        let slot_id = t.rsp_cons in
-        let slot = slot t slot_id in
-        fn slot;
-        t.rsp_cons <- t.rsp_cons + 1;
-      done;
-      if check_for_responses t then ack_responses t fn
+      let pending = sub rsp_prod t.rsp_cons in
+      let sent = sub t.req_prod_pvt t.rsp_cons in
+      (* ensure we are not far behind: a malicious guest can write rsp_prod, we have req_prod_pvt requests outstanding, check the first is not far behind the second *)
+      if pending <= sent then begin
+        while t.rsp_cons != rsp_prod do
+          let slot_id = t.rsp_cons in
+          let slot = slot t slot_id in
+          fn slot;
+          t.rsp_cons <- incr t.rsp_cons;
+        done;
+        if check_for_responses t then ack_responses t fn
+      end
 
     let to_string t =
-      let nr_unconsumed_responses = (sring_rsp_prod t.sring) - t.rsp_cons in
+      let nr_unconsumed_responses = sub (sring_rsp_prod t.sring) t.rsp_cons in
       let nr_free_requests = get_free_requests t in
       Printf.sprintf "Front { req_prod = %d; rsp_prod = %d; req_event = %d; rsp_event = %d; rsp_cons = %d; req_prod_pvt = %d; %s; %s }"
         (sring_req_prod t.sring)
@@ -219,8 +238,8 @@ module Rpc = struct
     let nr_ents t = t.sring.nr_ents
 
     let has_unconsumed_requests t =
-      let req = (sring_req_prod t.sring) - t.req_cons in
-      let rsp = t.sring.nr_ents - (t.req_cons - t.rsp_prod_pvt) in
+      let req = sub (sring_req_prod t.sring) t.req_cons in
+      let rsp = sub t.sring.nr_ents (sub t.req_cons t.rsp_prod_pvt) in
       if req < rsp then (req > 0) else (rsp > 0)
 
     let push_responses t =
@@ -230,19 +249,19 @@ module Rpc = struct
       let old_idx = sring_rsp_prod t.sring in
       let new_idx = t.rsp_prod_pvt in
       push_responses t;
-      (new_idx - (sring_rsp_event t.sring)) < (new_idx - old_idx)
+      (sub new_idx (sring_rsp_event t.sring)) < (sub new_idx old_idx)
 
     let check_for_requests t =
       if has_unconsumed_requests t then
         true
       else begin
-        sring_set_req_event t.sring (t.req_cons + 1);
+        sring_set_req_event t.sring (incr t.req_cons);
         has_unconsumed_requests t
       end
 
     let next_res_id t =
       let s = t.rsp_prod_pvt in
-      t.rsp_prod_pvt <- t.rsp_prod_pvt + 1;
+      t.rsp_prod_pvt <- incr t.rsp_prod_pvt;
       s
 
     let _next_slot t =
@@ -251,7 +270,7 @@ module Rpc = struct
     let final_check_for_requests t =
       has_unconsumed_requests t ||
       begin
-        sring_set_req_event t.sring (t.req_cons + 1);
+        sring_set_req_event t.sring (incr t.req_cons);
         has_unconsumed_requests t
       end
 
@@ -268,15 +287,23 @@ module Rpc = struct
       let rsp_event = sring_rsp_event t.sring in
       Printf.sprintf "{ req_prod=%d rsp_prod=%d req_event=%d rsp_event=%d rsp_prod_pvt=%d req_cons=%d }" req_prod rsp_prod req_event rsp_event t.rsp_prod_pvt t.req_cons
 
+    (* the frontend controls req_prod and may only post into free slots (slots are kept until answered), so we must ensure:
+       pending = req_prod - req_cons <= room = nr_ents - (req_cons - rsp_prod_pvt)
+       otherwise nothing is consumed, the other (malicious) end stalls its own ring *)
     let rec ack_requests t fn =
       let req_prod = sring_req_prod t.sring in
-      while t.req_cons != req_prod do
-        let slot_id = t.req_cons in
-        let slot = slot t slot_id in
-        t.req_cons <- t.req_cons + 1;
-        fn slot;
-      done;
-      if check_for_requests t then ack_requests t fn
+      let pending = sub req_prod t.req_cons in
+      let room = sub (nr_ents t) (sub t.req_cons t.rsp_prod_pvt) in
+      (* ensure we are not far behind: a malicious guest can write req_prod, we have rsp_prod_pvt responses outstanding, check the first is not far behind the second *)
+      if pending <= room then begin
+        while t.req_cons != req_prod do
+          let slot_id = t.req_cons in
+          let slot = slot t slot_id in
+          t.req_cons <- incr t.req_cons;
+          fn slot;
+        done;
+        if check_for_requests t then ack_requests t fn
+      end
   end
 end
 
