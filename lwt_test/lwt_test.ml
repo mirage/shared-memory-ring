@@ -62,6 +62,75 @@ let one_request_response () =
 
 let one_request_response () = Lwt_main.run (one_request_response ())
 
+(* Helpers for the tests below. The peer writes its producer index straight into the shared page:
+   req_prod at offset 0,
+   rsp_prod at offset 8. *)
+let check msg expected actual = assert_equal ~msg ~printer:string_of_int expected actual
+
+let set_req_prod buf v = Ring.unsafe_save_uint32 buf 0 v
+let set_rsp_prod buf v = Ring.unsafe_save_uint32 buf 8 v
+
+let fresh_back () =
+  let buf = Cstruct.of_bigarray (alloc_page ()) in
+  let sring = Ring.Rpc.of_buf ~buf ~idx_size:12 ~name:"netif-tx" in
+  buf, Ring.Rpc.Back.init ~sring
+
+let fresh_front () =
+  let buf = Cstruct.of_bigarray (alloc_page ()) in
+  let sring = Ring.Rpc.of_buf ~buf ~idx_size:12 ~name:"netif-rx" in
+  buf, Ring.Rpc.Front.init ~sring
+
+let consume_requests back =
+  let consumed = ref 0 in
+  Ring.Rpc.Back.ack_requests back (fun _ -> incr consumed);
+  !consumed
+
+let consume_responses front =
+  let consumed = ref 0 in
+  Ring.Rpc.Front.ack_responses front (fun _ -> incr consumed);
+  !consumed
+
+let send_requests front n =
+  for _ = 1 to n do ignore (Ring.Rpc.Front.next_req_id front) done;
+  Ring.Rpc.Front.push_requests front
+
+(* Front moves req_prod backwards *)
+let back_rejects_backward_req_prod () =
+  let buf, back = fresh_back () in
+
+  set_req_prod buf 5;
+  check "honest requests" 5 (consume_requests back);
+
+  set_req_prod buf 2;
+  check "after going back" 0 (consume_requests back)
+
+(* Front moves req_prod far beyond the ring *)
+let back_rejects_far_ahead_req_prod () =
+  let buf, back = fresh_back () in
+
+  set_req_prod buf 0xffff_fff0;
+  check "far ahead" 0 (consume_requests back)
+
+(* Back moves rsp_prod backwards *)
+let front_rejects_backward_rsp_prod () =
+  let buf, front = fresh_front () in
+
+  send_requests front 5;
+  set_rsp_prod buf 5;
+  check "honest responses" 5 (consume_responses front);
+  check "free slots" (Ring.Rpc.Front.nr_ents front)
+    (Ring.Rpc.Front.get_free_requests front);
+
+  set_rsp_prod buf 2;
+  check "after going back" 0 (consume_responses front)
+
+(* Back moves rsp_prod far beyond the ring *)
+let front_rejects_far_ahead_rsp_prod () =
+  let buf, front = fresh_front () in
+
+  set_rsp_prod buf 0xffff_fff0;
+  check "far ahead" 0 (consume_responses front)
+
 let _ =
   let verbose = ref false in
   Arg.parse [
@@ -71,6 +140,10 @@ let _ =
 
   let suite = "ring" >:::
               [
-                "one_request_response" >:: one_request_response
+                "one_request_response" >:: one_request_response;
+                "back_rejects_req_backward_prod" >:: back_rejects_req_backward_prod;
+                "back_rejects_req_far_ahead_prod" >:: back_rejects_req_far_ahead_prod;
+                "front_rejects_rsp_backward_prod" >:: front_rejects_rsp_backward_prod;
+                "front_rejects_far_ahead_rsp_prod" >:: front_rejects_far_ahead_rsp_prod;
               ] in
   run_test_tt ~verbose:!verbose suite
