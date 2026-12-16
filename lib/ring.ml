@@ -1,4 +1,5 @@
 (*
+ * Copyright (c) 2019-2026 Hannes Mehnert <hannes@mehnert.org>
  * Copyright (c) 2010-2011 Anil Madhavapeddy <anil@recoil.org>
  * Copyright (c) 2012 Citrix Systems, Inc
  *
@@ -31,16 +32,15 @@ external unsafe_load_uint32: Cstruct.t -> int -> int = "caml_cstruct_unsafe_load
    [byte_offset] using a single store instruction. *)
 external unsafe_save_uint32: Cstruct.t -> int -> int -> unit = "caml_cstruct_unsafe_save_uint32"
 
-(* taken from https://github.com/robur-coop/utcp/blob/main/src/sequence.ml ; TODO: licence check AGPL there and ISC here*)
-
+(* Taken from https://github.com/robur-coop/utcp/blob/v0.0.9/src/sequence.ml, the licence was ISC at that time.
+   The idea is that Xen uses uint32 fields to represent counters and we always want to add, increment and subtract
+   within that unsigned int range. So we define those operators here. For comparison we compute only differences
+   given by sub between actual ring indexes, so we can keep the usual operators. *)
 let[@inline always] add a b = (a + b) land 0xFFFF_FFFF
 let[@inline always] incr a = add a 1
-
 let[@inline always] sub a b =
   let d = a - b in
   if d < 0 then d + 0x1_0000_0000 else d
-
-(* end of copy from utcp *)
 
 module Rpc = struct
 
