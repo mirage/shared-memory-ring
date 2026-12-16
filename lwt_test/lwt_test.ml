@@ -171,9 +171,9 @@ let _ =
   let suite = "ring" >:::
               [
                 "one_request_response" >:: one_request_response;
-                "back_rejects_req_backward_prod" >:: back_rejects_req_backward_prod;
-                "back_rejects_req_far_ahead_prod" >:: back_rejects_req_far_ahead_prod;
-                "front_rejects_rsp_backward_prod" >:: front_rejects_rsp_backward_prod;
+                "back_rejects_backward_req_prod" >:: back_rejects_backward_req_prod;
+                "back_rejects_far_ahead_req_prod" >:: back_rejects_far_ahead_req_prod;
+                "front_rejects_backward_rsp_prod" >:: front_rejects_backward_rsp_prod;
                 "front_rejects_far_ahead_rsp_prod" >:: front_rejects_far_ahead_rsp_prod;
                 "back_takes_a_full_ring" >:: back_takes_a_full_ring;
                 "back_counts_unanswered_requests" >:: back_counts_unanswered_requests;
