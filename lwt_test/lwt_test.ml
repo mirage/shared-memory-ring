@@ -131,6 +131,36 @@ let front_rejects_far_ahead_rsp_prod () =
   set_rsp_prod buf 0xffff_fff0;
   check "far ahead" 0 (consume_responses front)
 
+(* Front may fill the ring completely, pending = room = 256 *)
+let back_takes_a_full_ring () =
+  let buf, back = fresh_back () in
+  let n = Ring.Rpc.Back.nr_ents back in
+
+  set_req_prod buf n;
+  check "full ring" n (consume_requests back)
+
+(* Requests consumed but not answered still hold their slot, so the frontend may not post past them. Answering them makes room again *)
+let back_counts_unanswered_requests () =
+  let buf, back = fresh_back () in
+  let n = Ring.Rpc.Back.nr_ents back in
+
+  set_req_prod buf 100;
+  check "unanswered" 100 (consume_requests back); (* 100 slots consumed but unanswered yet *)
+
+  set_req_prod buf (100 + n); (* 356 requests, room = 156, pending = 256, should not consume any slots, pending > room *)
+  check "over unanswered slots" 0 (consume_requests back);
+
+  for _ = 1 to 100 do ignore (Ring.Rpc.Back.next_res_id back) done; (* answer for 100st slots *)
+  check "after answering" n (consume_requests back) (* all slots should be consumed now *)
+
+(* Back answers requests that were never sent, fewer than a ring. *)
+let front_rejects_unrequested_responses () =
+  let buf, front = fresh_front () in
+
+  set_rsp_prod buf 100; (* pending = 100, sent = 0 *)
+  check "unrequested" 0 (consume_responses front); (* should not accept them sent > pending *)
+  check "free slots" (Ring.Rpc.Front.nr_ents front) (Ring.Rpc.Front.get_free_requests front)
+
 let _ =
   let verbose = ref false in
   Arg.parse [
@@ -145,5 +175,8 @@ let _ =
                 "back_rejects_req_far_ahead_prod" >:: back_rejects_req_far_ahead_prod;
                 "front_rejects_rsp_backward_prod" >:: front_rejects_rsp_backward_prod;
                 "front_rejects_far_ahead_rsp_prod" >:: front_rejects_far_ahead_rsp_prod;
+                "back_takes_a_full_ring" >:: back_takes_a_full_ring;
+                "back_counts_unanswered_requests" >:: back_counts_unanswered_requests;
+                "front_rejects_unrequested_responses" >:: front_rejects_unrequested_responses;
               ] in
   run_test_tt ~verbose:!verbose suite

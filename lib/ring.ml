@@ -184,6 +184,9 @@ module Rpc = struct
       t.req_prod_pvt <- incr t.req_prod_pvt ;
       s
 
+    (* the backend controls rsp_prod and may only answer requests we sent, so we must ensure:
+       pending = rsp_prod - rsp_cons <= sent = req_prod_pvt - rsp_cons
+       otherwise nothing is consumed, the other (malicious) end stalls its own ring *)
     let rec ack_responses t fn =
       let rsp_prod = sring_rsp_prod t.sring in
       let pending = sub rsp_prod t.rsp_cons in
@@ -284,6 +287,9 @@ module Rpc = struct
       let rsp_event = sring_rsp_event t.sring in
       Printf.sprintf "{ req_prod=%d rsp_prod=%d req_event=%d rsp_event=%d rsp_prod_pvt=%d req_cons=%d }" req_prod rsp_prod req_event rsp_event t.rsp_prod_pvt t.req_cons
 
+    (* the frontend controls req_prod and may only post into free slots (slots are kept until answered), so we must ensure:
+       pending = req_prod - req_cons <= room = nr_ents - (req_cons - rsp_prod_pvt)
+       otherwise nothing is consumed, the other (malicious) end stalls its own ring *)
     let rec ack_requests t fn =
       let req_prod = sring_req_prod t.sring in
       let pending = sub req_prod t.req_cons in
